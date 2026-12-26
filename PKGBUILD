@@ -10,9 +10,8 @@ depends=(
     'gcc-libs'
     'glibc'
     'fontconfig'
-    'libxcb'
     'libxkbcommon'
-    'libxkbcommon-x11'
+    'wayland'
 )
 
 makedepends=(
@@ -26,7 +25,7 @@ sha256sums=('SKIP')
 
 build() {
     cd "$srcdir/daily"
-    cargo build --release
+    RUSTC_BOOTSTRAP=1 cargo build --release
 }
 
 package() {

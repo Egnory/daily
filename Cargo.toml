@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-gpui-kit = "0.10.0"
-chrono = { version = "0.4", features = ["clock"] }
+gpui-kit = { version = "1", default-features = false, features = ["gpui-fast", "component", "assets", "web-threads"] }
+jiff = "1"
 serde = { version = "1", features = ["derive"] }
 directories = "6"
 serde_json = "1"
@@ -16,6 +16,7 @@ opt-level = "z"
 panic = "abort"
 strip = true
 lto = true
+trim-paths = "object"
 
 [build-dependencies]
 winres = "0.1"

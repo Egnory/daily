@@ -1,0 +1,5 @@
+# Rust 1.101: don't embed crate metadata into rlibs/dylibs, reducing the size
+# of the target directory. Cargo still gates this as unstable (`-Zembed-metadata=no`);
+# on stable 1.101 it requires `RUSTC_BOOTSTRAP=1` in the environment.
+[unstable]
+embed-metadata = false

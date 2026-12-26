@@ -17,6 +17,7 @@ pub struct DayData {
 }
 
 #[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct DataFile {
 	pub dates: BTreeMap<String, DayData>,
 	pub configs: Configs,
@@ -25,24 +26,33 @@ pub struct DataFile {
 	path: PathBuf,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+	#[default]
+	System,
+	Light,
+	Dark,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct ThemeConfig {
-	pub mode: String,
+	pub mode: ThemeMode,
 	pub light: String,
 	pub dark: String,
 }
 
 impl Default for ThemeConfig {
 	fn default() -> Self {
-		Self { mode: "system".into(), light: "ayu".into(), dark: "nord".into() }
+		Self { mode: ThemeMode::System, light: "ayu".into(), dark: "nord".into() }
 	}
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(default)]
 pub struct Configs {
 	pub length: usize,
-	#[serde(default)]
 	pub theme: ThemeConfig,
 }
 
@@ -97,8 +107,9 @@ impl DataFile {
 		let path = Self::resolve_path().expect("无法初始化 daily.json");
 		eprintln!("Loading daily.json: {}", path.display());
 		let json = fs::read_to_string(&path).unwrap_or_default();
-		let should_save = json.trim().is_empty() || serde_json::from_str::<serde_json::Value>(&json).map_or(false, |value| value.pointer("/configs/theme").is_none());
-		let mut data: Self = serde_json::from_str(&json).unwrap_or_default();
+		let value = serde_json::from_str::<serde_json::Value>(&json).ok();
+		let should_save = json.trim().is_empty() || value.as_ref().is_some_and(|value| value.pointer("/configs/theme").is_none());
+		let mut data: Self = value.and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
 		data.path = path;
 		if should_save {
 			data.save();
@@ -110,7 +121,4 @@ impl DataFile {
 		fs::write(&self.path, serde_json::to_string(self).unwrap()).unwrap();
 	}
 
-	pub fn build(&mut self, date: &str) {
-		self.dates.entry(date.to_owned()).or_default();
-	}
 }

@@ -1,6 +1,6 @@
 use super::io::DataFile;
-use chrono::{Datelike, Local, NaiveDate, NaiveTime, Timelike};
 use gpui_kit::{
+	base::{h_flex, v_flex},
 	component::{
 		ActiveTheme,
 		calendar::{Calendar, CalendarEvent, CalendarState, Date, Matcher},
@@ -10,10 +10,11 @@ use gpui_kit::{
 	},
 	*,
 };
+use jiff::civil::{Date as CivilDate, Time};
 
 const RATIO: f32 = 8.;
 const LARGE: Pixels = px(RATIO * 3.);
-const MIDLE: Pixels = px(RATIO * 2.);
+const MIDDLE: Pixels = px(RATIO * 2.);
 const SMALL: Pixels = px(RATIO);
 
 macro_rules! clamp_length {
@@ -22,56 +23,85 @@ macro_rules! clamp_length {
 	};
 }
 
-macro_rules! set_value {
-	($this:expr, $input:ident, $val:expr, $window:expr, $cx:expr) => {
-		$this.$input.update($cx, |s, cx| s.set_value($val, $window, cx))
+macro_rules! set_input {
+	($this:expr, $input:ident, $setter:ident, $val:expr, $window:expr, $cx:expr) => {
+		$this.$input.update($cx, |s, cx| s.$setter($val, $window, cx))
 	};
 }
 
-macro_rules! set_time {
-	($this:expr, $input:ident, $val:expr, $window:expr, $cx:expr) => {
-		$this.$input.update($cx, |s, cx| s.set_time($val, $window, cx))
+macro_rules! day_mut {
+	($this:expr) => {
+		$this.data.dates.entry($this.date.to_string()).or_default()
 	};
+}
+
+macro_rules! persist {
+	($this:expr, $cx:expr) => {{
+		$this.data.save();
+		$cx.notify()
+	}};
 }
 
 macro_rules! time_subscription {
-	($cx:ident, $window:ident, $app:ident, $input:ident, $field:ident) => {
-		$cx.subscribe_in(&$app.$input, $window, |this, _, event, _, cx| {
+	($cx:expr, $window:expr, $input:expr, $field:ident) => {
+		$cx.subscribe_in($input, $window, |this, _, event, _, cx| {
 			let TimeFieldEvent::Change(time) = event;
-			this.data.dates.get_mut(&this.date).unwrap().$field = (time.hour() * 60 + time.minute()) as f64;
-			this.data.save();
-			cx.notify();
+			day_mut!(this).$field = (time.hour() as i32 * 60 + time.minute() as i32) as f64;
+			persist!(this, cx);
 		})
+	};
+}
+
+macro_rules! filtered_input {
+	($this:expr, $state:expr, $event:expr, $input:ident, $allow_space:expr, $window:expr, $cx:expr) => {{
+		if !matches!($event, InputEvent::Change) { return; }
+		let value = $state.read($cx).value().to_string();
+		let filtered = Self::filter_numeric_input(&value, $allow_space);
+		if filtered != value { set_input!($this, $input, set_value, filtered.clone(), $window, $cx); }
+		filtered
+	}};
+}
+
+macro_rules! to_time {
+	($value:expr) => {{
+		let value = ($value as i64).rem_euclid(1440) as u32;
+		Time::new((value / 60) as i8, (value % 60) as i8, 0, 0).unwrap()
+	}};
+}
+
+macro_rules! field {
+	($cx:ident, $child:expr) => {
+		h_flex().w(relative(0.8)).p(SMALL).shadow_md().rounded(SMALL).justify_center().child($child).bg($cx.theme().background)
 	};
 }
 
 macro_rules! input {
 	($cx:ident, $state:expr) => {
-		div().w(relative(0.8)).p(SMALL).shadow_md().rounded(SMALL).flex().items_center().justify_center().child(Input::new($state).appearance(false).w_full().text_center().text_color($cx.theme().foreground)).bg($cx.theme().background)
+		field!($cx, Input::new($state).appearance(false).w_full().text_center().text_color($cx.theme().foreground))
 	};
 }
 
 macro_rules! time_input {
 	($cx:ident, $state:expr) => {
-		div().w(relative(0.8)).p(SMALL).shadow_md().rounded(SMALL).flex().items_center().justify_center().child(TimeField::new($state).border_0()).bg($cx.theme().background)
+		field!($cx, TimeField::new($state).border_0())
 	};
 }
 
 macro_rules! data_input {
 	($label:expr, $average:expr, $input:expr) => {
-		div().w_full().flex().flex_col().items_center().gap_2().child(div().w_full().text_center().child(format!("{} {}", $label, $average))).child($input)
+		v_flex().w_full().items_center().gap_2().child(div().w_full().text_center().child(format!("{} {}", $label, $average))).child($input)
 	};
 }
 
 macro_rules! head {
 	($text:expr) => {
-		div().w_full().p(MIDLE).text_center().text_size(LARGE).font_weight(FontWeight::BOLD).child($text)
+		div().w_full().p(MIDDLE).text_center().text_size(LARGE).font_weight(FontWeight::BOLD).child($text)
 	};
 }
 
 macro_rules! chart {
 	($cx:ident, $chart:expr) => {
-		div().w_full().flex_1().min_h_0().flex().flex_col().child(div().w_full().flex_1().min_h_0().child($chart.x_axis(false).grid(false))).bg($cx.theme().background)
+		v_flex().w_full().flex_1().min_h_0().child(div().w_full().flex_1().min_h_0().child($chart.x_axis(false).grid(false))).bg($cx.theme().background)
 	};
 }
 
@@ -83,7 +113,7 @@ macro_rules! area {
 
 pub struct App {
 	data: DataFile,
-	date: String,
+	date: CivilDate,
 	offset: usize,
 
 	calendar: Entity<CalendarState>,
@@ -98,12 +128,13 @@ pub struct App {
 }
 
 impl App {
-	fn today() -> String {
-		Local::now().format("%Y-%m-%d").to_string()
+	fn today() -> CivilDate {
+		jiff::ZonedDateTime::now().date()
 	}
 
-	fn offset_for_date(data: &DataFile, date: &str) -> usize {
-		data.dates.keys().position(|key| key.as_str() == date).map(|i| data.dates.len() - i - 1).unwrap_or(0)
+	fn offset_for_date(data: &DataFile, date: CivilDate) -> usize {
+		let key = date.to_string();
+		data.dates.keys().position(|k| k == &key).map(|i| data.dates.len() - i - 1).unwrap_or(0)
 	}
 
 	fn num_to_time(value: f64) -> String {
@@ -121,55 +152,48 @@ impl App {
 	}
 
 	fn sync_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
-		let day = &self.data.dates[&self.date];
-		let (weight, sleep, awake, spend) = (day.weight, day.sleep, day.awake, day.spend.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "));
-
-		let time = |value: f64| {
-			let value = (value as i64).rem_euclid(1440) as u32;
-			NaiveTime::from_hms_opt(value / 60, value % 60, 0).unwrap()
-		};
-
-		set_value!(self, weight_input, weight.to_string(), window, cx);
-		set_time!(self, sleep_input, time(sleep), window, cx);
-		set_time!(self, awake_input, time(awake), window, cx);
-		set_value!(self, spend_input, spend, window, cx);
-		set_value!(self, length_input, self.data.configs.length.to_string(), window, cx);
-		set_value!(self, offset_input, self.offset.to_string(), window, cx);
+		let day = &self.data.dates[&self.date.to_string()];
+		set_input!(self, weight_input, set_value, day.weight.to_string(), window, cx);
+		set_input!(self, sleep_input, set_time, to_time!(day.sleep), window, cx);
+		set_input!(self, awake_input, set_time, to_time!(day.awake), window, cx);
+		set_input!(self, spend_input, set_value, day.spend.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "), window, cx);
+		set_input!(self, length_input, set_value, self.data.configs.length.to_string(), window, cx);
+		set_input!(self, offset_input, set_value, self.offset.to_string(), window, cx);
 	}
 
 	fn filter_numeric_input(value: &str, allow_space: bool) -> String {
 		let mut has_dot = false;
-		let mut result = String::new();
-
-		for c in value.chars() {
-			if c.is_ascii_digit() {
-				result.push(c);
-			} else if allow_space && c == ' ' {
-				has_dot = false;
-				result.push(c);
-			} else if c == '.' && !has_dot {
-				has_dot = true;
-				result.push(c);
-			}
-		}
-
-		result
+		value
+			.chars()
+			.filter(|&c| {
+				if c.is_ascii_digit() {
+					true
+				} else if allow_space && c == ' ' {
+					has_dot = false;
+					true
+				} else if c == '.' && !has_dot {
+					has_dot = true;
+					true
+				} else {
+					false
+				}
+			})
+			.collect()
 	}
 
 	pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
 		let mut data = DataFile::load();
 		let date = Self::today();
-		data.build(&date);
-		let offset = Self::offset_for_date(&data, &date);
+		data.dates.entry(date.to_string()).or_default();
+		let offset = Self::offset_for_date(&data, date);
 		data.configs.length = clamp_length!(data.dates, data.configs.length, offset);
 
 		let calendar = cx.new(|cx| {
-			let min_date = data.dates.keys().next().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).unwrap_or_else(|| Local::now().naive_local().date());
-			let max_date = Local::now().naive_local().date();
-			let mut calendar = CalendarState::new(window, cx).disabled_matcher(Matcher::custom(move |date| *date < min_date || *date > max_date)).year_range((min_date.year(), max_date.year() + 1));
-			if let Ok(d) = NaiveDate::parse_from_str(&date, "%Y-%m-%d") {
-				calendar.set_date(d, window, cx);
-			}
+			let today = jiff::ZonedDateTime::now().date();
+			let min_date = data.dates.keys().next().and_then(|d| d.parse::<CivilDate>().ok()).unwrap_or(today);
+			let max_date = today;
+			let mut calendar = CalendarState::new(window, cx).disabled_matcher(Matcher::custom(move |date| *date < min_date || *date > max_date)).year_range((min_date.year() as i32, max_date.year() as i32 + 1));
+			calendar.set_date(date, window, cx);
 			calendar
 		});
 
@@ -192,118 +216,90 @@ impl App {
 			state.focus_handle(cx).tab_stop(false);
 		});
 
-		let mut app = Self { data, date, offset, calendar, weight_input, sleep_input, awake_input, spend_input, length_input, offset_input, _subscriptions: Vec::new() };
+		let app = Self {
+			_subscriptions: vec![
+				cx.subscribe_in(&calendar, window, |this, _, event, window, cx| {
+					if let CalendarEvent::Selected(Date::Single(Some(date))) = event {
+						let date = *date;
+						if date < jiff::civil::date(1970, 1, 1) || date > Self::today() {
+							return;
+						}
+
+						day_mut!(this);
+						this.date = date;
+						this.offset = Self::offset_for_date(&this.data, this.date);
+						this.data.configs.length = clamp_length!(this.data.dates, this.data.configs.length, this.offset);
+
+						this.sync_inputs(window, cx);
+						persist!(this, cx);
+					}
+				}),
+				cx.subscribe_in(&weight_input, window, |this, state, event, window, cx| {
+					let filtered = filtered_input!(this, state, event, weight_input, false, window, cx);
+					if filtered.is_empty() {
+						day_mut!(this).weight = 0.;
+					} else {
+						let Ok(w) = filtered.parse::<f64>() else {
+							return;
+						};
+						if !(0.0..1000.0).contains(&w) {
+							return;
+						}
+						day_mut!(this).weight = w;
+					}
+					persist!(this, cx);
+				}),
+				time_subscription!(cx, window, &sleep_input, sleep),
+				time_subscription!(cx, window, &awake_input, awake),
+				cx.subscribe_in(&spend_input, window, |this, state, event, window, cx| {
+					let filtered = filtered_input!(this, state, event, spend_input, true, window, cx);
+					if filtered.ends_with('.') {
+						return;
+					}
+					day_mut!(this).spend = filtered.split_whitespace().filter_map(|s| s.parse::<f64>().ok()).collect();
+					persist!(this, cx);
+				}),
+				cx.subscribe_in(&length_input, window, |this, state, event, window, cx| {
+					if matches!(event, InputEvent::Change) {
+						if let Ok(len) = state.read(cx).value().parse::<usize>() {
+							this.data.configs.length = clamp_length!(this.data.dates, len, this.offset);
+							set_input!(this, length_input, set_value, this.data.configs.length.to_string(), window, cx);
+							persist!(this, cx);
+						}
+					}
+				}),
+				cx.subscribe_in(&offset_input, window, |this, state, event, window, cx| {
+					if matches!(event, InputEvent::Change) {
+						if let Ok(offset) = state.read(cx).value().parse::<usize>() {
+							this.offset = offset.min(this.data.dates.len().saturating_sub(1));
+							this.data.configs.length = clamp_length!(this.data.dates, this.data.configs.length, this.offset);
+							set_input!(this, length_input, set_value, this.data.configs.length.to_string(), window, cx);
+							set_input!(this, offset_input, set_value, this.offset.to_string(), window, cx);
+							persist!(this, cx);
+						}
+					}
+				}),
+			],
+			data,
+			date,
+			offset,
+			calendar,
+			weight_input,
+			sleep_input,
+			awake_input,
+			spend_input,
+			length_input,
+			offset_input,
+		};
 
 		app.sync_inputs(window, cx);
-
-		let date_sub = cx.subscribe_in(&app.calendar, window, |this, _, event, window, cx| {
-			if let CalendarEvent::Selected(Date::Single(Some(date))) = event {
-				let date = date.format("%Y-%m-%d").to_string();
-
-				if date.as_str() < "1970-01-01" || date.as_str() > Self::today().as_str() {
-					return;
-				}
-
-				this.data.build(&date);
-				this.date = date;
-				this.offset = Self::offset_for_date(&this.data, &this.date);
-				this.data.configs.length = clamp_length!(this.data.dates, this.data.configs.length, this.offset);
-
-				this.sync_inputs(window, cx);
-				this.data.save();
-				cx.notify();
-			}
-		});
-
-		let weight_sub = cx.subscribe_in(&app.weight_input, window, |this, state, event, window, cx| {
-			if !matches!(event, InputEvent::Change) {
-				return;
-			}
-
-			let value = state.read(cx).value().to_string();
-			let filtered = Self::filter_numeric_input(&value, false);
-
-			if filtered != value {
-				set_value!(this, weight_input, filtered.clone(), window, cx);
-			}
-
-			if filtered.is_empty() {
-				this.data.dates.get_mut(&this.date).unwrap().weight = 0.;
-			} else {
-				let Ok(w) = filtered.parse::<f64>() else {
-					return;
-				};
-				if !(0.0..1000.0).contains(&w) {
-					return;
-				}
-				this.data.dates.get_mut(&this.date).unwrap().weight = w;
-			}
-
-			this.data.save();
-			cx.notify();
-		});
-
-		let sleep_sub = time_subscription!(cx, window, app, sleep_input, sleep);
-		let awake_sub = time_subscription!(cx, window, app, awake_input, awake);
-
-		let spend_sub = cx.subscribe_in(&app.spend_input, window, |this, state, event, window, cx| {
-			if !matches!(event, InputEvent::Change) {
-				return;
-			}
-
-			let value = state.read(cx).value().to_string();
-			let filtered = Self::filter_numeric_input(&value, true);
-
-			if filtered != value {
-				set_value!(this, spend_input, filtered.clone(), window, cx);
-			}
-
-			if filtered.ends_with('.') {
-				return;
-			}
-
-			this.data.dates.get_mut(&this.date).unwrap().spend = filtered.split_whitespace().filter_map(|s| s.parse::<f64>().ok()).collect();
-
-			this.data.save();
-			cx.notify();
-		});
-
-		let length_sub = cx.subscribe_in(&app.length_input, window, |this, state, event, window, cx| {
-			if matches!(event, InputEvent::Change) {
-				if let Ok(len) = state.read(cx).value().parse::<usize>() {
-					this.data.configs.length = clamp_length!(this.data.dates, len, this.offset);
-					set_value!(this, length_input, this.data.configs.length.to_string(), window, cx);
-					this.data.save();
-					cx.notify();
-				}
-			}
-		});
-
-		let offset_sub = cx.subscribe_in(&app.offset_input, window, |this, state, event, window, cx| {
-			if matches!(event, InputEvent::Change) {
-				if let Ok(offset) = state.read(cx).value().parse::<usize>() {
-					this.offset = offset.min(this.data.dates.len().saturating_sub(1));
-					this.data.configs.length = clamp_length!(this.data.dates, this.data.configs.length, this.offset);
-					set_value!(this, length_input, this.data.configs.length.to_string(), window, cx);
-					set_value!(this, offset_input, this.offset.to_string(), window, cx);
-					this.data.save();
-					cx.notify();
-				}
-			}
-		});
-
-		app._subscriptions = vec![date_sub, weight_sub, sleep_sub, awake_sub, spend_sub, length_sub, offset_sub];
 		app
 	}
 }
 
 impl Render for App {
 	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-		let keys: Vec<_> = {
-			let keys: Vec<String> = self.data.dates.keys().cloned().collect();
-			let end = keys.len().saturating_sub(self.offset);
-			keys[end.saturating_sub(self.data.configs.length)..end].to_vec()
-		};
+		let keys: Vec<String> = self.data.dates.keys().rev().skip(self.offset).take(self.data.configs.length).rev().cloned().collect();
 
 		let weight_avg = Self::avg(keys.iter().map(|d| self.data.dates[d].weight));
 		let sleep_avg = Self::avg(keys.iter().map(|d| Self::check_sleep(self.data.dates[d].sleep)));
@@ -324,30 +320,24 @@ impl Render for App {
 		let w_max = weight.iter().map(|d| d.1).fold(f64::NEG_INFINITY, f64::max) + 0.5;
 		let w_min = weight.iter().map(|d| d.1).fold(f64::INFINITY, f64::min) - 0.5;
 
-		div()
-			.flex()
-			.flex_row()
+		h_flex()
 			.gap_3()
-			.p(MIDLE)
+			.p(MIDDLE)
 			.size_full()
 			.bg(cx.theme().background)
 			.text_color(cx.theme().foreground)
 			.font_family("Maple Mono NF")
 			.child(
-				div()
+				v_flex()
 					.py(px(RATIO * 8.))
 					.w(px(RATIO * 40.))
 					.h_full()
-					.flex()
-					.flex_col()
 					.items_center()
 					.justify_between()
-					.child(div().w_full().flex().flex_col().items_center().child(head!("TODAY IS")).w(relative(0.8)).child(Calendar::new(&self.calendar).w_full().border_0().bg(cx.theme().background).shadow_md()))
+					.child(v_flex().w_full().items_center().child(head!("TODAY IS")).w(relative(0.8)).child(Calendar::new(&self.calendar).w_full().border_0().bg(cx.theme().background).shadow_md()))
 					.child(
-						div()
+						v_flex()
 							.w_full()
-							.flex()
-							.flex_col()
 							.items_center()
 							.gap_2()
 							.child(head!("WRITE DAILY"))
@@ -356,15 +346,13 @@ impl Render for App {
 							.child(data_input!("AVG AWAKE", Self::num_to_time(awake_avg), time_input!(cx, &self.awake_input)))
 							.child(data_input!("AVG SPEND", format!("{:.2}", spend_avg), input!(cx, &self.spend_input))),
 					)
-					.child(div().w_full().flex().flex_col().items_center().gap_2().child(head!("SETTING")).child(input!(cx, &self.length_input)).child(input!(cx, &self.offset_input))),
+					.child(v_flex().w_full().items_center().gap_2().child(head!("SETTING")).child(input!(cx, &self.length_input)).child(input!(cx, &self.offset_input))),
 			)
 			.child(
-				div()
+				v_flex()
 					.id("charts")
 					.flex_1()
 					.h_full()
-					.flex()
-					.flex_col()
 					.gap_3()
 					.overflow_y_scroll()
 					.child(chart!(cx, area!(cx, weight.clone(), "WEIGHT", |d| d.1).y_domain(w_min, w_max)))
@@ -372,7 +360,7 @@ impl Render for App {
 						cx,
 						CandlestickChart::new(sleep.clone()).bullish(cx.theme().chart_1).x(|d| d.0.clone()).open(|d| d.1).high(|d| d.1.max(d.3)).low(|d| d.1.min(d.3)).close(|d| d.3).tick_margin(2).tooltip_content(|d, _, _| {
 							let f = |l: &str, v: f64| format!("{l}  {}", App::num_to_time(v));
-							div().flex().flex_col().gap_1().child(f("AWAKE   ", d.3)).child(f("SLEEP   ", d.1)).child(f("DURATION", d.2))
+							v_flex().gap_1().child(f("AWAKE   ", d.3)).child(f("SLEEP   ", d.1)).child(f("DURATION", d.2))
 						})
 					))
 					.child(chart!(cx, area!(cx, spend, "SPEND", |d| (d.1 * 100.).round() / 100.))),

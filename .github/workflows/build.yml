@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  RUSTC_BOOTSTRAP: "1"
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -43,6 +46,7 @@ jobs:
       - name: Build Arch package
         run: |
           docker run --rm \
+            -e RUSTC_BOOTSTRAP=1 \
             -v "$GITHUB_WORKSPACE:/workspace" \
             -v "$HOME/.cargo:/cargo" \
             -w /workspace \
@@ -54,9 +58,8 @@ jobs:
                 rust \
                 pkgconf \
                 fontconfig \
-                libxcb \
                 libxkbcommon \
-                libxkbcommon-x11
+                wayland
 
               uid=$(stat -c %u /workspace)
               useradd -m -u "$uid" builder
